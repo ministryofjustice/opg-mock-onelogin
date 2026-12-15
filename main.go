@@ -17,6 +17,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -53,9 +54,37 @@ var (
 	}
 	now = time.Now
 
-	sessions = map[string]sessionData{}
-	tokens   = map[string]sessionData{}
+	sessions = &store{}
+	tokens   = &store{}
 )
+
+// store is a concurrency-safe map of string to sessionData.
+type store struct{ m sync.Map }
+
+func (s *store) Store(key string, v sessionData) { s.m.Store(key, v) }
+
+func (s *store) Load(key string) sessionData {
+	v, _ := s.m.Load(key)
+	sd, _ := v.(sessionData)
+	return sd
+}
+
+func (s *store) LoadAndDelete(key string) sessionData {
+	v, _ := s.m.LoadAndDelete(key)
+	sd, _ := v.(sessionData)
+	return sd
+}
+
+func (s *store) Delete(key string) { s.m.Delete(key) }
+
+func (s *store) Snapshot() map[string]sessionData {
+	out := map[string]sessionData{}
+	s.m.Range(func(k, v any) bool {
+		out[k.(string)] = v.(sessionData)
+		return true
+	})
+	return out
+}
 
 type Handler func(w http.ResponseWriter, r *http.Request) error
 
@@ -467,7 +496,7 @@ func authorize(tmpl interface {
 			address = a
 		}
 
-		sessions[code] = sessionData{
+		sessions.Store(code, sessionData{
 			email:         email,
 			nonce:         params.nonce,
 			user:          user,
@@ -477,7 +506,7 @@ func authorize(tmpl interface {
 			address:       address,
 			vtr:           params.vtr,
 			codeChallenge: params.codeChallenge,
-		}
+		})
 
 		u.RawQuery = q.Encode()
 
@@ -491,7 +520,7 @@ func token(kid, clientId, issuer string) Handler {
 		code := r.PostFormValue("code")
 		accessToken := randomString("token-", 10)
 
-		session := sessions[code]
+		session := sessions.LoadAndDelete(code)
 
 		if session.codeChallenge != "" && !verifyCodeVerifier(r.PostFormValue("code_verifier"), session.codeChallenge) {
 			w.Header().Set("Content-Type", "application/json")
@@ -502,8 +531,7 @@ func token(kid, clientId, issuer string) Handler {
 			})
 		}
 
-		delete(sessions, code)
-		tokens[accessToken] = session
+		tokens.Store(accessToken, session)
 
 		t, err := createSignedToken(kid, session.nonce, session.sub, credentialTrustLevel(session.vtr), clientId, issuer)
 		if err != nil {
@@ -521,7 +549,7 @@ func token(kid, clientId, issuer string) Handler {
 
 func userInfo() Handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		token := tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		token := tokens.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		if token.email == "" {
 			return errors.New("email missing from token")
 		}

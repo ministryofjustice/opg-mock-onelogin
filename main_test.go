@@ -105,7 +105,7 @@ func TestToken(t *testing.T) {
 	r.Header.Add("Content-Type", "application/x-www-form-urlencoded")
 
 	session := sessionData{user: user{"x", "y", "z"}}
-	sessions["my-code"] = session
+	sessions.Store("my-code", session)
 
 	h := token("my-kid", "my-client", "http://issuer")
 	err := h(w, r)
@@ -121,8 +121,8 @@ func TestToken(t *testing.T) {
 	assert.Equal(t, "Bearer", data["token_type"])
 	assert.Contains(t, data["id_token"], "eyJhbGciOiJFUzI1NiIsImtpZCI6Im15LWtpZCIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwOi8vaXNzdWVyIiwiYXVkIjpbIm15LWNsaWVudCJdLCJleHAiOjE1Nzc5MzQ0MjUsImlhdCI6MTU3NzkzNDI0NSwibm9uY2UiOiIiLCJ2b3QiOiJDbC5DbSJ9.")
 
-	assert.Equal(t, map[string]sessionData{"random": session}, tokens)
-	assert.Equal(t, map[string]sessionData{}, sessions)
+	assert.Equal(t, map[string]sessionData{"random": session}, tokens.Snapshot())
+	assert.Equal(t, map[string]sessionData{}, sessions.Snapshot())
 }
 
 type mockTemplate struct {
@@ -433,7 +433,7 @@ func TestAuthorizePost(t *testing.T) {
 			assert.Nil(t, err)
 			assert.Equal(t, http.StatusFound, resp.StatusCode)
 			assert.Equal(t, "http://localhost:5050/auth/redirect?code=random&state=my-state", resp.Header.Get("Location"))
-			assert.Equal(t, map[string]sessionData{"random": tc.session}, sessions)
+			assert.Equal(t, map[string]sessionData{"random": tc.session}, sessions.Snapshot())
 		})
 	}
 }
@@ -443,10 +443,10 @@ func TestUserInfo(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Add("Authorization", "Bearer my-token")
 
-	tokens["my-token"] = sessionData{
+	tokens.Store("my-token", sessionData{
 		sub:   "my-sub",
 		email: "my-email",
-	}
+	})
 
 	h := userInfo()
 	err := h(w, r)
@@ -463,10 +463,10 @@ func TestUserInfoErrorsWhenNoEmailInToken(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Add("Authorization", "Bearer my-token")
 
-	tokens["my-token"] = sessionData{
+	tokens.Store("my-token", sessionData{
 		sub:   "my-sub",
 		email: "",
-	}
+	})
 
 	h := userInfo()
 	err := h(w, r)
@@ -486,7 +486,7 @@ func TestUserInfoWithIdentity(t *testing.T) {
 			r, _ := http.NewRequest(http.MethodGet, "/", nil)
 			r.Header.Add("Authorization", "Bearer my-token")
 
-			tokens["my-token"] = sessionData{
+			tokens.Store("my-token", sessionData{
 				user:     user{"Sam", "Smith", "2000-01-02"},
 				sub:      "my-sub",
 				email:    "my-email",
@@ -502,7 +502,7 @@ func TestUserInfoWithIdentity(t *testing.T) {
 					UPRN:                     8,
 				},
 				vtr: vtr,
-			}
+			})
 
 			h := userInfo()
 			err := h(w, r)
@@ -534,13 +534,13 @@ func TestUserInfoWithUnexpectedVTR(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Add("Authorization", "Bearer my-token")
 
-	tokens["my-token"] = sessionData{
+	tokens.Store("my-token", sessionData{
 		user:     user{"Sam", "Smith", "2000-01-02"},
 		sub:      "my-sub",
 		email:    "my-email",
 		identity: true,
 		vtr:      "not-expected",
-	}
+	})
 
 	h := userInfo()
 	err := h(w, r)
@@ -553,12 +553,12 @@ func TestUserInfoWithIdentityUnsuccessfulIdentityCheckWithReturnCode(t *testing.
 	r, _ := http.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Add("Authorization", "Bearer my-token")
 
-	tokens["my-token"] = sessionData{
+	tokens.Store("my-token", sessionData{
 		sub:        "my-sub",
 		email:      "my-email",
 		identity:   true,
 		returnCode: "X",
-	}
+	})
 
 	h := userInfo()
 	err := h(w, r)
@@ -675,9 +675,9 @@ func TestAuthorizePostWithRequestObject(t *testing.T) {
 		sub:           "urn:fdc:mock-one-login:2023:fixed_value",
 		vtr:           `["Cl.Cm"]`,
 		codeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-	}, sessions["random"])
+	}, sessions.Load("random"))
 
-	delete(sessions, "random")
+	sessions.Delete("random")
 }
 
 func TestAuthorizeRejectsAnInvalidRequestObject(t *testing.T) {
@@ -705,7 +705,7 @@ func TestAuthorizeRejectsAnInvalidRequestObject(t *testing.T) {
 }
 
 func TestTokenVotIsTheCredentialTrustLevelOfTheRequestedVtr(t *testing.T) {
-	sessions["identity-code"] = sessionData{vtr: `["Cl.Cm.P2"]`}
+	sessions.Store("identity-code", sessionData{vtr: `["Cl.Cm.P2"]`})
 
 	w := httptest.NewRecorder()
 	r, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(url.Values{"code": {"identity-code"}}.Encode()))
@@ -722,7 +722,7 @@ func TestTokenVotIsTheCredentialTrustLevelOfTheRequestedVtr(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, "Cl.Cm", claims.VectorOfTrust)
 
-	delete(tokens, "random")
+	tokens.Delete("random")
 }
 
 func TestTokenWithPKCE(t *testing.T) {
@@ -740,7 +740,7 @@ func TestTokenWithPKCE(t *testing.T) {
 
 	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
-			sessions["pkce-code"] = sessionData{codeChallenge: codeChallenge}
+			sessions.Store("pkce-code", sessionData{codeChallenge: codeChallenge})
 
 			form := url.Values{"code": {"pkce-code"}, "code_verifier": {tc.codeVerifier}}
 
@@ -753,8 +753,8 @@ func TestTokenWithPKCE(t *testing.T) {
 			assert.Nil(t, err)
 			assert.Equal(t, tc.status, w.Result().StatusCode)
 
-			delete(sessions, "pkce-code")
-			delete(tokens, "random")
+			sessions.Delete("pkce-code")
+			tokens.Delete("random")
 		})
 	}
 }
